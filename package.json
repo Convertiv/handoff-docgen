@@ -1,0 +1,56 @@
+{
+  "name": "handoff-docgen",
+  "version": "0.0.0",
+  "description": "Generate React component docs with deep TypeScript type mapping.",
+  "repository": "https://github.com/Convertiv/handoff-docgen",
+  "homepage": "https://www.handoff.com/",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist-cjs/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist-cjs/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "handoff-docgen": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "dist-cjs"
+  ],
+  "scripts": {
+    "build": "npm run build:esm && npm run build:cjs",
+    "build:esm": "tsc -p tsconfig.build.json",
+    "build:cjs": "tsc -p tsconfig.cjs.json && node -e \"require('node:fs').writeFileSync('dist-cjs/package.json', JSON.stringify({type:'commonjs'}, null, 2) + '\\n')\"",
+    "prepare": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && npm run test:consumers",
+    "test:consumers": "npm run build && node test/consumers/cjs-consumer.cjs && node test/consumers/esm-consumer.mjs",
+    "generate-docs": "tsx src/cli.ts",
+    "release": "np"
+  },
+  "keywords": [
+    "react",
+    "docgen",
+    "typescript",
+    "documentation"
+  ],
+  "dependencies": {
+    "react-docgen-typescript": "^2.4.0",
+    "typescript": "^5.9.3"
+  },
+  "devDependencies": {
+    "@types/node": "^25.2.3",
+    "np": "^11.0.2",
+    "tsx": "^4.21.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

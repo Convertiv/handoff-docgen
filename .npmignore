@@ -1,0 +1,25 @@
+# Source and local development files
+src/
+tsconfig*.json
+
+# Local dependencies and logs
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor/OS noise
+.DS_Store
+.idea/
+.vscode/
+
+# Repo/internal metadata
+.git/
+.gitignore
+
+# Keep publish artifacts and docs
+!dist/
+!dist-cjs/
+!README.md
+!package.json
