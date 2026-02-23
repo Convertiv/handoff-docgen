@@ -1,6 +1,6 @@
 {
   "name": "handoff-docgen",
-  "version": "0.0.1",
+  "version": "0.0.0",
   "description": "Generate React component docs with deep TypeScript type mapping.",
   "repository": "https://github.com/Convertiv/handoff-docgen",
   "homepage": "https://www.handoff.com/",
