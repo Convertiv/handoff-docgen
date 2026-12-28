@@ -3,6 +3,8 @@ import {
   type ParserOptions
 } from "react-docgen-typescript";
 import type { BaselineDocgenComponent } from "../types.js";
+import docgenTypescript from "./docgen-typescript.cjs";
+import { createProgram } from "./program.js";
 import type { LoadedTsConfig } from "./tsconfig.js";
 
 /**
@@ -24,5 +26,8 @@ export function runDocgen(
   };
 
   const parser = withCompilerOptions(tsconfig.compilerOptions, parserOptions);
-  return parser.parse(componentFiles) as BaselineDocgenComponent[];
+  // The parser reads this program with its own TypeScript copy, so it must come from it.
+  return parser.parseWithProgramProvider(componentFiles, () =>
+    createProgram(docgenTypescript, componentFiles, tsconfig.compilerOptions)
+  ) as BaselineDocgenComponent[];
 }
