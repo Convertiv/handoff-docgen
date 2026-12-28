@@ -30,8 +30,10 @@
     "build:cjs": "tsc -p tsconfig.cjs.json && node -e \"require('node:fs').writeFileSync('dist-cjs/package.json', JSON.stringify({type:'commonjs'}, null, 2) + '\\n')\"",
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
-    "test": "npm run typecheck && npm run test:consumers",
+    "test": "npm run typecheck && npm run test:consumers && npm run test:default-exports && npm run test:edited-files",
     "test:consumers": "npm run build && node test/consumers/cjs-consumer.cjs && node test/consumers/esm-consumer.mjs",
+    "test:default-exports": "npm run build:esm && node test/default-exports.mjs",
+    "test:edited-files": "npm run build:esm && node test/edited-files.mjs",
     "generate-docs": "tsx src/cli.ts",
     "release": "np"
   },
