@@ -1,4 +1,5 @@
 import path from "node:path";
+import { getDefaultExportForFile } from "react-docgen-typescript";
 import ts from "typescript";
 import type {
   BaselineDocgenComponent,
@@ -7,6 +8,7 @@ import type {
   PropDoc,
   TypeNode
 } from "../types.js";
+import { createProgram } from "./program.js";
 import type { LoadedTsConfig } from "./tsconfig.js";
 
 const PRIMITIVE_FLAGS =
@@ -34,7 +36,18 @@ interface Context {
   warnings: Set<string>;
 }
 
-type ComponentPropMap = Map<string, ts.Type>;
+const DEFAULT_EXPORT_NAME = "default";
+
+/** Docgen's type name for every union, even `string | undefined`, so it says nothing about the type. */
+const DOCGEN_UNION_TYPE_NAME = "enum";
+
+interface ExportedComponent {
+  propsType: ts.Type;
+  /** For a default export: the name the same component is also exported by. */
+  namedExport?: string;
+}
+
+type ComponentPropMap = Map<string, ExportedComponent>;
 
 function getTypeId(type: ts.Type, checker: ts.TypeChecker): string {
   const id = (type as ts.Type & { id?: number }).id;
@@ -439,59 +452,66 @@ function resolvePropsFromDeclaration(
       }
     }
 
-    const initializer = declaration.initializer;
-    if (
-      initializer &&
-      (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
-    ) {
-      const firstParam = initializer.parameters[0];
-      if (!firstParam) {
-        return undefined;
-      }
+    return declaration.initializer
+      ? resolvePropsFromExpression(declaration.initializer, checker, visitedDeclarations)
+      : undefined;
+  }
 
-      return checker.getTypeAtLocation(firstParam);
-    }
+  if (ts.isExportAssignment(declaration)) {
+    return resolvePropsFromExpression(declaration.expression, checker, visitedDeclarations);
+  }
 
-    if (initializer && ts.isCallExpression(initializer)) {
-      const callee = initializer.expression.getText();
-      if (
-        callee === "memo" ||
-        callee === "React.memo" ||
-        callee === "forwardRef" ||
-        callee === "React.forwardRef"
-      ) {
-        const firstArg = initializer.arguments[0];
-        if (
-          firstArg &&
-          (ts.isArrowFunction(firstArg) || ts.isFunctionExpression(firstArg))
-        ) {
-          const firstParam = firstArg.parameters[0];
-          if (firstParam) {
-            return checker.getTypeAtLocation(firstParam);
-          }
-        }
+  return undefined;
+}
 
-        if (firstArg && ts.isIdentifier(firstArg)) {
-          const symbol = checker.getSymbolAtLocation(firstArg);
-          if (!symbol) {
-            return undefined;
-          }
-          const resolvedSymbol =
-            (symbol.flags & ts.SymbolFlags.Alias) !== 0
-              ? checker.getAliasedSymbol(symbol)
-              : symbol;
-          const declarations = resolvedSymbol.getDeclarations() ?? [];
-          for (const candidate of declarations) {
-            const resolved = resolvePropsFromDeclaration(
-              candidate,
-              checker,
-              visitedDeclarations
-            );
-            if (resolved) {
-              return resolved;
-            }
-          }
-        }
+function isComponentWrapperCall(expression: ts.Expression): expression is ts.CallExpression {
+  if (!ts.isCallExpression(expression)) {
+    return false;
+  }
+  const callee = expression.expression.getText();
+  return (
+    callee === "memo" ||
+    callee === "React.memo" ||
+    callee === "forwardRef" ||
+    callee === "React.forwardRef"
+  );
+}
+
+function resolveAlias(symbol: ts.Symbol, checker: ts.TypeChecker): ts.Symbol {
+  return (symbol.flags & ts.SymbolFlags.Alias) !== 0
+    ? checker.getAliasedSymbol(symbol)
+    : symbol;
+}
+
+function resolvePropsFromExpression(
+  expression: ts.Expression,
+  checker: ts.TypeChecker,
+  visitedDeclarations: Set<ts.Declaration>
+): ts.Type | undefined {
+  if (ts.isArrowFunction(expression) || ts.isFunctionExpression(expression)) {
+    const firstParam = expression.parameters[0];
+    return firstParam ? checker.getTypeAtLocation(firstParam) : undefined;
+  }
+
+  if (!isComponentWrapperCall(expression)) {
+    return undefined;
+  }
+
+  const firstArg = expression.arguments[0];
+  if (firstArg && (ts.isArrowFunction(firstArg) || ts.isFunctionExpression(firstArg))) {
+    const firstParam = firstArg.parameters[0];
+    return firstParam ? checker.getTypeAtLocation(firstParam) : undefined;
+  }
+
+  if (firstArg && ts.isIdentifier(firstArg)) {
+    const symbol = checker.getSymbolAtLocation(firstArg);
+    const declarations = symbol
+      ? resolveAlias(symbol, checker).getDeclarations() ?? []
+      : [];
+    for (const candidate of declarations) {
+      const resolved = resolvePropsFromDeclaration(candidate, checker, visitedDeclarations);
+      if (resolved) {
+        return resolved;
       }
     }
   }
@@ -499,9 +519,39 @@ function resolvePropsFromDeclaration(
   return undefined;
 }
 
+function resolveDefaultExportSymbol(
+  symbol: ts.Symbol,
+  declaration: ts.Declaration,
+  checker: ts.TypeChecker
+): ts.Symbol {
+  if (!ts.isExportAssignment(declaration)) {
+    return symbol;
+  }
+  const { expression } = declaration;
+  const component = isComponentWrapperCall(expression) ? expression.arguments[0] : expression;
+  const target =
+    component && ts.isIdentifier(component) ? checker.getSymbolAtLocation(component) : undefined;
+  return target ? resolveAlias(target, checker) : symbol;
+}
+
 /**
- * Builds a map of exported component name -> props type per file.
+ * Finds the docgen entry for a file's default export. Docgen names it after the
+ * file, or after a static `displayName`. Entries belonging to named exports are
+ * skipped so a default export never picks up another component's docs.
  */
+function findDefaultExportBaseline(
+  sourceFile: ts.SourceFile,
+  fileBaselines: BaselineDocgenComponent[],
+  exportNames: Set<string>
+): BaselineDocgenComponent | undefined {
+  const candidates = fileBaselines.filter((doc) => !exportNames.has(doc.displayName));
+  const fileBasedName = getDefaultExportForFile(sourceFile);
+  return (
+    candidates.find((doc) => doc.displayName === fileBasedName) ??
+    (candidates.length === 1 ? candidates[0] : undefined)
+  );
+}
+
 function extractComponentPropMap(
   componentFiles: string[],
   checker: ts.TypeChecker,
@@ -522,29 +572,42 @@ function extractComponentPropMap(
       continue;
     }
 
-    const exports = checker.getExportsOfModule(moduleSymbol);
+    const namedExports = new Map<ts.Symbol, string>();
+    // Default export last, so it can be matched with a named export of the same component.
+    const exports = checker
+      .getExportsOfModule(moduleSymbol)
+      .sort(
+        (a, b) =>
+          Number(a.getName() === DEFAULT_EXPORT_NAME) -
+          Number(b.getName() === DEFAULT_EXPORT_NAME)
+      );
     for (const exportedSymbol of exports) {
-      const symbolToInspect =
-        (exportedSymbol.flags & ts.SymbolFlags.Alias) !== 0
-          ? checker.getAliasedSymbol(exportedSymbol)
-          : exportedSymbol;
-
-      const componentName = exportedSymbol.getName();
+      const symbolToInspect = resolveAlias(exportedSymbol, checker);
+      const exportName = exportedSymbol.getName();
       const declarations = symbolToInspect.getDeclarations() ?? [];
       let propsType: ts.Type | undefined;
+      let componentDeclaration: ts.Declaration | undefined;
 
       for (const declaration of declarations) {
         propsType = resolvePropsFromDeclaration(declaration, checker);
         if (propsType) {
+          componentDeclaration = declaration;
           break;
         }
       }
 
-      if (!propsType) {
+      if (!propsType || !componentDeclaration) {
         continue;
       }
 
-      fileMap.set(componentName, propsType);
+      if (exportName !== DEFAULT_EXPORT_NAME) {
+        namedExports.set(symbolToInspect, exportName);
+        fileMap.set(exportName, { propsType });
+        continue;
+      }
+
+      const component = resolveDefaultExportSymbol(symbolToInspect, componentDeclaration, checker);
+      fileMap.set(exportName, { propsType, namedExport: namedExports.get(component) });
     }
 
     result.set(file, fileMap);
@@ -588,10 +651,7 @@ export function buildComponentDocs(
 ): ComponentDoc[] {
   const { tsconfig } = options;
 
-  const program = ts.createProgram({
-    rootNames: componentFiles,
-    options: tsconfig.compilerOptions
-  });
+  const program = createProgram(ts, componentFiles, tsconfig.compilerOptions);
   const checker = program.getTypeChecker();
   const propsByFile = extractComponentPropMap(componentFiles, checker, program);
   const baselineByName = new Map<string, BaselineDocgenComponent[]>();
@@ -604,25 +664,25 @@ export function buildComponentDocs(
   const output: ComponentDoc[] = [];
 
   for (const file of componentFiles) {
-    const componentMap = propsByFile.get(file) ?? new Map<string, ts.Type>();
+    const componentMap: ComponentPropMap = propsByFile.get(file) ?? new Map();
+    const normalizedFile = path.resolve(file);
+    const isFromFile = (doc: BaselineDocgenComponent): boolean =>
+      doc.filePath !== undefined &&
+      path.resolve(tsconfig.projectRoot, doc.filePath) === normalizedFile;
 
-    for (const [componentName, propsType] of componentMap) {
-      const baselineCandidates = baselineByName.get(componentName) ?? [];
-      const normalizedFile = path.resolve(file);
-      const normalizeBaselineFilePath = (filePath: string | undefined): string | undefined => {
-        if (!filePath) {
-          return undefined;
-        }
-
-        return path.isAbsolute(filePath)
-          ? path.resolve(filePath)
-          : path.resolve(tsconfig.projectRoot, filePath);
-      };
-      const baseline =
-        baselineCandidates.find((candidate) =>
-          normalizeBaselineFilePath(candidate.filePath) === normalizedFile
-        ) ??
-        (baselineCandidates.length === 1 ? baselineCandidates[0] : undefined);
+    for (const [componentName, { propsType, namedExport }] of componentMap) {
+      const isDefaultOnly = componentName === DEFAULT_EXPORT_NAME && !namedExport;
+      const baselineCandidates = isDefaultOnly
+        ? []
+        : baselineByName.get(namedExport ?? componentName) ?? [];
+      const baseline = isDefaultOnly
+        ? findDefaultExportBaseline(
+            program.getSourceFile(file)!,
+            baselineDocs.filter(isFromFile),
+            new Set(componentMap.keys())
+          )
+        : baselineCandidates.find(isFromFile) ??
+          (baselineCandidates.length === 1 ? baselineCandidates[0] : undefined);
       const componentWarnings: string[] = [];
       if (baselineCandidates.length > 1 && !baseline) {
         componentWarnings.push(
@@ -641,6 +701,7 @@ export function buildComponentDocs(
         );
         const deep = mapPropType(checker, propType, options.maxDepth);
         const baselineProp = baseline?.props?.[symbol.getName()];
+        const baselineTypeName = baselineProp?.type?.name;
         const checkerDescription = sanitizeDescription(
           ts.displayPartsToString(symbol.getDocumentationComment(checker))
         );
@@ -655,7 +716,10 @@ export function buildComponentDocs(
             : (symbol.getFlags() & ts.SymbolFlags.Optional) === 0,
           description,
           defaultValue: baselineProp?.defaultValue?.value,
-          docgenType: baselineProp?.type?.name ?? checker.typeToString(propType),
+          docgenType:
+            baselineTypeName && baselineTypeName !== DOCGEN_UNION_TYPE_NAME
+              ? baselineTypeName
+              : checker.typeToString(propType),
           deepType: deep.node,
           typeRefs: deep.typeRefs,
           warnings:
